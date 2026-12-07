@@ -355,6 +355,7 @@ const membersOf = a => bandMembersMap[a] || '';
 
 /* ============ TABS ============ */
 function switchTab(name){
+  if (typeof ttsStop === 'function') ttsStop();
   $$('.tab-content').forEach(el => el.classList.add('hidden'));
   $$('.tab-btn').forEach(el => { el.classList.remove('active'); el.classList.add('text-slate-300'); });
   $('#tab-'+name).classList.remove('hidden');
@@ -575,13 +576,63 @@ function renderMemoriam(){
 
 /* ============ ARTIESTEN ============ */
 let artistOrder = [], artistPtr = 0, artistView = [];
+/* ============ LUISTEREN (spraaksynthese) ============ */
+const TTS_OK = 'speechSynthesis' in window && 'SpeechSynthesisUtterance' in window;
+let ttsRate = +(store.get('t2k_rate', 1) || 1), ttsNow = null, ttsRun = 0;
+function ttsVoice(){
+  const v = speechSynthesis.getVoices();
+  const nl = v.filter(x => /^nl(-|_|$)/i.test(x.lang));
+  return nl.find(x => /natural|online|premium|enhanced/i.test(x.name)) || nl.find(x => /NL/i.test(x.lang)) || nl[0] || null;
+}
+if (TTS_OK) speechSynthesis.onvoiceschanged = () => {};
+function ttsChunks(text){
+  const parts = text.replace(/\s+/g,' ').match(/[^.!?]+[.!?]+["')\]]*|[^.!?]+$/g) || [text];
+  const out = []; let cur = '';
+  for (const s of parts){ if ((cur + s).length > 180 && cur){ out.push(cur.trim()); cur = s; } else cur += s; }
+  if (cur.trim()) out.push(cur.trim());
+  return out;
+}
+function ttsReset(){ $$('.tts-btn').forEach(b => { b.innerHTML = '<i class="fa-solid fa-play"></i> <span>Luister</span>'; }); }
+function ttsStop(){ ttsRun++; ttsNow = null; if (TTS_OK) speechSynthesis.cancel(); ttsReset(); }
+function ttsListen(btn){
+  if (!TTS_OK) return;
+  const name = btn.dataset.artist;
+  if (ttsNow === name){ ttsStop(); return; }
+  ttsStop();
+  const a = ARTISTS.find(x => x.name === name); if (!a) return;
+  const chunks = ttsChunks(a.name + '. ' + String(a.story).replace(/\n+/g, ' '));
+  const run = ++ttsRun; ttsNow = name;
+  btn.innerHTML = '<i class="fa-solid fa-stop"></i> <span>Stop</span>';
+  const voice = ttsVoice();
+  const next = i => {
+    if (run !== ttsRun) return;
+    if (i >= chunks.length){ ttsNow = null; ttsReset(); return; }
+    const u = new SpeechSynthesisUtterance(chunks[i]);
+    u.lang = 'nl-NL'; if (voice) u.voice = voice; u.rate = ttsRate;
+    u.onend = () => next(i + 1);
+    u.onerror = () => { if (run === ttsRun){ ttsNow = null; ttsReset(); } };
+    speechSynthesis.speak(u);
+  };
+  next(0);
+}
+function ttsSpeed(btn){
+  const steps = [0.85, 1, 1.15, 1.3];
+  ttsRate = steps[(steps.indexOf(ttsRate) + 1) % steps.length];
+  store.set('t2k_rate', ttsRate);
+  $$('.tts-speed').forEach(b => b.textContent = ttsRate + 'x');
+}
+window.addEventListener('pagehide', () => { if (TTS_OK) speechSynthesis.cancel(); });
+
 function artistCard(a){
   const n = songs.filter(s => s.artist === a.name || (a.name === 'Golden Earring' && s.artist === 'Golden Earrings')).length;
   return `<article class="card-bg p-6 rounded-2xl space-y-3">
     <div class="flex justify-between items-start gap-2"><h3 class="text-xl font-bold text-white">${esc(a.name)}</h3><span class="text-xs bg-slate-800 text-amber-400 border border-amber-500/20 px-2.5 py-1 rounded-md font-semibold whitespace-nowrap">${esc(a.genre||'')}</span></div>
     ${a.members ? `<div><p class="text-xs text-slate-400 font-semibold mb-1">Bezetting:</p><p class="text-xs text-slate-300 bg-slate-900/80 p-2.5 rounded-lg border border-slate-800">${esc(a.members)}</p></div>` : ''}
     <div class="space-y-2 text-sm text-slate-300 leading-relaxed">${String(a.story).split(/\n\n+/).map(p=>`<p>${esc(p)}</p>`).join('')}</div>
-    <button data-act="search-artist" data-artist="${esc(a.name)}" class="text-xs text-amber-400 hover:underline">Toon ${n} nummer${n===1?'':'s'} in de lijst →</button>
+    <div class="flex items-center justify-between gap-2 flex-wrap pt-1">
+      <button data-act="search-artist" data-artist="${esc(a.name)}" class="text-xs text-amber-400 hover:underline">Toon ${n} nummer${n===1?'':'s'} in de lijst →</button>
+      ${TTS_OK ? `<span class="flex items-center gap-2"><button data-act="speed" class="text-xs text-slate-400 border border-slate-700 rounded-md px-2 py-1 hover:text-white tts-speed" title="Spreeksnelheid">${ttsRate}x</button><button data-act="listen" data-artist="${esc(a.name)}" class="tts-btn text-xs font-semibold bg-amber-500/10 text-amber-400 border border-amber-500/30 rounded-md px-3 py-1 hover:bg-amber-500/20"><i class="fa-solid fa-play"></i> <span>Luister</span></button></span>` : ''}
+    </div>
   </article>`;
 }
 function nextArtists(){
@@ -905,7 +956,9 @@ document.addEventListener('click', e => {
     case 'reset-filters': resetFilters(); break;
     case 'search-artist': searchFor(el.dataset.artist); break;
     case 'answer': answerQuiz(+el.dataset.q, +el.dataset.o); break;
-    case 'more-artists': renderArtiesten(true); break;
+    case 'more-artists': ttsStop(); renderArtiesten(true); break;
+    case 'listen': ttsListen(el); break;
+    case 'speed': ttsSpeed(el); break;
     case 'new-quiz': renderQuiz(); window.scrollTo({top:0, behavior:'smooth'}); break;
     case 'clear-favs': if (favs.size && confirm(`Alle ${favs.size} favorieten wissen?`)){ favs = new Set(); saveFavs(); updateFavBadge(); renderFavorites(); $$('[data-act="fav"]').forEach(b=>{ b.className=`fav-btn off ${b.dataset.size||'text-lg'}`; b.innerHTML='<i class="fa-regular fa-heart"></i>'; b.setAttribute('aria-pressed','false'); }); } break;
   }
@@ -913,7 +966,7 @@ document.addEventListener('click', e => {
 document.addEventListener('keydown', e => { if (e.key === 'Escape'){ closeModal('qr-modal'); closeModal('settings-modal'); } });
 let searchTimer; $('#song-search').addEventListener('input', () => { clearTimeout(searchTimer); searchTimer = setTimeout(applyFilters, 150); });
 $('#filter-decade').addEventListener('change', applyFilters);
-$('#artist-search').addEventListener('input', () => renderArtiesten(false));
+$('#artist-search').addEventListener('input', () => { ttsStop(); renderArtiesten(false); });
 $('#quiz-mode').addEventListener('change', renderQuiz);
 $('#sort-by').addEventListener('change', applyFilters);
 
